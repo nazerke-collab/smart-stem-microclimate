@@ -214,7 +214,7 @@ def load_submissions() -> pd.DataFrame:
 
 
 # ----------------------------
-# 4. ЖИ-көмекші: рубрикаға негізделген кері байланыс (LLM API + Рубрикалық Fallback)
+# 4. ЖИ-көмекші: рубрикалық тексеру және зерттеу бойынша сұрақ-жауап
 # ----------------------------
 def evaluate_stem_conclusion(
     conclusion: str,
@@ -297,6 +297,109 @@ def evaluate_stem_conclusion(
         "question": question,
         "ai_source": ai_source,
     }
+
+
+def answer_student_topic_question(
+    user_question: str,
+    delta_t: float,
+    delta_rh: float,
+    dew_point: float,
+    ml_regime: str,
+    pred_next_t: float,
+    vent_mode: str,
+) -> dict:
+    """
+    Оқушының сұрағы зерттеу тақырыбына қатысты болса — нақты жауап береді және зерттеуге бағыттайды.
+    Бөгде сұрақ болса — сыпайы түрде зерттеу тақырыбына қайтарады.
+    """
+    q = (user_question or "").strip()
+    if not q:
+        return {
+            "in_scope": True,
+            "source": "Жүйе",
+            "answer": "Микроклимат, температура, салыстырмалы ылғалдылық, шық нүктесі немесе ML-модель бойынша сұрағыңызды жазыңыз.",
+        }
+
+    lower_q = q.lower()
+    topic_keywords = [
+        "температура", "ылғал", "шық", "нүкте", "желдет", "микроклимат", "ауа",
+        "жылу", "салқынд", "қыз", "булан", "конденсат", "датчик", "өлшем",
+        "модель", "машиналық", "оқыту", "болжам", "регрессия", "классификац",
+        "график", "дерек", "айнымалы", "гипотеза", "қорытынды",
+        "stem", "физика", "инженер", "оңтайлы", "сыни", "дельта", "delta",
+        "тәжірибе", "зерттеу", "қалай", "неге"
+    ]
+    is_on_topic = any(k in lower_q for k in topic_keywords)
+
+    if "шық" in lower_q or "нүкте" in lower_q or "конденсат" in lower_q:
+        fallback_ans = (
+            f"Шық нүктесі (Td) — ауадағы су буы қанығып, конденсат түзіле бастайтын температура. "
+            f"Қазіргі дерек бойынша Td = {dew_point} °C: егер беттің температурасы {dew_point} °C-қа дейін немесе одан төмен түссе, "
+            f"ылғал жиналу қаупі артады. Зерттеуге оралайық: қазіргі өлшемдегі ΔT={delta_t:+.1f} °C және ΔRH={delta_rh:+.1f}% мәні шық нүктесіне қалай әсер етті?"
+        )
+    elif "ылғал" in lower_q or "rh" in lower_q:
+        fallback_ans = (
+            f"Салыстырмалы ылғалдылық (RH) — ауаның нақты ылғалдылығының сол температурадағы максималды мүмкін ылғалдылыққа қатынасы (%). "
+            f"Бұл тәжірибеде ΔRH = {delta_rh:+.1f}% өзгерді ({vent_mode}). Қарастырайық: бұл өзгеріс гипотезаңызды растай ма, әлде жоқ па?"
+        )
+    elif "модель" in lower_q or "болжам" in lower_q or "ml" in lower_q or "машиналық" in lower_q:
+        fallback_ans = (
+            f"ML-модель (RandomForestClassifier және GradientBoostingRegressor) температура, ылғалдылық, желдету күйі және шық нүктесі негізінде "
+            f"қазіргі режимді «{ml_regime}» деп анықтап, +10 минутқа температураны шамамен {pred_next_t} °C деп болжайды. "
+            f"Модельді нақты өлшеммен салыстырып көрейік: сіздің кестеңіздегі динамика ML-болжамға сәйкес келе ме?"
+        )
+    elif "желдет" in lower_q or "температура" in lower_q or "дельта" in lower_q:
+        fallback_ans = (
+            f"Тәжірибеде температура өзгерісі ΔT = {delta_t:+.1f} °C, ал ылғалдылық өзгерісі ΔRH = {delta_rh:+.1f}% болды ({vent_mode}). "
+            f"Зерттеуге оралайық: осы екі сандық көрсеткішті салыстырып, қандай дәлелді қорытынды жасар едіңіз?"
+        )
+    elif is_on_topic:
+        fallback_ans = (
+            f"Зерттеу аясында («{vent_mode}», ΔT={delta_t:+.1f} °C, ΔRH={delta_rh:+.1f}%, Td={dew_point} °C, ML-режим: {ml_regime}) "
+            f"әр көрсеткішті өлшем кестесімен салыстырып тексеру қажет. "
+            f"Зерттеу тапсырмасына оралайық: қандай параметрді талдап, қорытынды жазғыңыз келеді?"
+        )
+    else:
+        fallback_ans = (
+            f"Бұл сұрақ қазіргі микроклимат пен STEM-зерттеу тақырыбынан тыс. "
+            f"Зерттеуге қайта оралайық: қазіргі өлшемде температура {delta_t:+.1f} °C, ылғалдылық {delta_rh:+.1f}% және ML-режим — «{ml_regime}». "
+            f"Осы деректерге сүйеніп, қандай қорытынды немесе инженерлік шешім ұсынасыз?"
+        )
+
+    api_key = None
+    try:
+        if "GEMINI_API_KEY" in st.secrets:
+            api_key = st.secrets["GEMINI_API_KEY"]
+    except Exception:
+        api_key = None
+    if not api_key:
+        api_key = os.getenv("GEMINI_API_KEY")
+
+    source = "Тақырыптық ЖИ-кеңесші (Автономды)"
+    answer = fallback_ans
+
+    if GENAI_AVAILABLE and api_key:
+        try:
+            client = genai.Client(api_key=api_key)
+            prompt = (
+                "Сен STEM және физика зертханасының ЖИ-көмекшісісің. Тек ҚАЗАҚ ТІЛІНДЕ жауап бер.\n"
+                f"Ағымдағы зерттеу контексті: бөлме микроклиматы (температура, салыстырмалы ылғалдылық, шық нүктесі, желдету), "
+                f"ΔT={delta_t:+.1f}°C, ΔRH={delta_rh:+.1f}%, шық нүктесі={dew_point}°C, ML-режим={ml_regime}, +10 мин болжам={pred_next_t}°C, шарт={vent_mode}.\n"
+                "Ереже:\n"
+                "1) Егер оқушының сұрағы физика, температура, ылғалдылық, шық нүктесі, желдету, ML-модель, график немесе STEM зерттеуіне қатысты болса — "
+                "нақты, түсінікті әрі ғылыми дұрыс жауап бер, соңында зерттеуді жалғастыруға 1 қысқа бағыттаушы сұрақ қой.\n"
+                "2) Егер сұрақ зерттеу тақырыбына қатыссыз (бөгде/жеке/күнделікті) болса — сыпайы түрде бұл тақырыптан тыс екенін айт және оқушыны "
+                "микроклимат зерттеуіне (деректерді талдауға, қорытынды жазуға немесе инженерлік шешім ұсынуға) қайтар.\n"
+                f"Оқушының сұрағы: «{q}»"
+            )
+            resp = client.models.generate_content(model="gemini-2.5-flash", contents=prompt)
+            if resp and resp.text:
+                answer = resp.text.strip()
+                source = "Gemini AI (Тақырыптық бақылаумен)"
+        except Exception:
+            pass
+
+    return {"in_scope": is_on_topic, "source": source, "answer": answer}
 
 
 # ----------------------------
@@ -430,6 +533,25 @@ with tab_student:
             fig.tight_layout()
             st.pyplot(fig)
 
+            vent_text = "Желдету қосулы (1)" if vent_last == 1 else "Желдету өшірулі (0)"
+
+            st.subheader("💬 ЖИ-көмекшіге зерттеу бойынша сұрақ қою")
+            student_q = st.text_input(
+                "Тақырыпқа қатысты сұрағыңызды жазыңыз (мысалы: «Шық нүктесі деген не?» немесе «ML-модель неге осы режимді көрсетті?»):",
+                placeholder="Сұрағыңызды енгізіңіз...",
+            )
+            if st.button("💡 ЖИ-көмекшіден жауап алу"):
+                st.session_state["student_qa"] = answer_student_topic_question(
+                    student_q, delta_t, delta_rh, dew_point, ml_regime, pred_next_t, vent_text
+                )
+
+            if "student_qa" in st.session_state:
+                qa = st.session_state["student_qa"]
+                if qa["in_scope"]:
+                    st.success("**ЖИ-көмекші (" + qa["source"] + "):**\n\n" + qa["answer"])
+                else:
+                    st.warning("**ЖИ-көмекші (" + qa["source"] + "):**\n\n" + qa["answer"])
+
             st.subheader("4-қадам: Қорытынды жазу және ЖИ-көмекшінің рубрикалық кері байланысы")
             draft_conclusion = st.text_area(
                 "Бастапқы қорытындыңыз (деректерге сүйеніп жазыңыз):",
@@ -437,7 +559,6 @@ with tab_student:
                 height=75,
             )
 
-            vent_text = "Желдету қосулы (1)" if vent_last == 1 else "Желдету өшірулі (0)"
             if st.button("🤖 ЖИ-көмекшіден рубрикалық тексеру алу", type="primary"):
                 st.session_state["ai_feedback"] = evaluate_stem_conclusion(
                     draft_conclusion, delta_t, delta_rh, dew_point, ml_regime, vent_text
