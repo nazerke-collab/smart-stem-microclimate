@@ -1,5 +1,4 @@
 import os
-import json
 import math
 import sqlite3
 from datetime import datetime
@@ -31,6 +30,7 @@ st.set_page_config(
     page_icon="🌡️",
     layout="wide",
 )
+
 
 # ----------------------------
 # 1. Физикалық формулалар және синтетикалық деректер генераторы
@@ -227,15 +227,11 @@ def evaluate_stem_conclusion(
     text = (conclusion or "").strip()
     lower = text.lower()
 
-    # 3 педагогикалық белгі (дәрістегі рубрика бойынша):
-    # 1. Салыстыру белгісі (бастапқы және соңғы күйді немесе режимдерді салыстыру)
     has_comparison = any(
         w in lower
         for w in ["салыстыр", "қарағанда", "өзгер", "төменде", "жоғарыла", "өсті", "азайд", "айырма", "бұрын", "кейін"]
     )
-    # 2. Сандық дәлел (нақты сандар мен өлшем бірліктерін қолдану)
     has_numbers = any(ch.isdigit() for ch in text)
-    # 3. Контекстпен / физикалық шартпен байланыс
     has_context = any(
         w in lower
         for w in ["желдет", "температура", "ылғал", "шық нүктесі", "бөлме", "режим", "ауа", "t", "rh"]
@@ -243,7 +239,6 @@ def evaluate_stem_conclusion(
 
     score = int(has_comparison) + int(has_numbers) + int(has_context)
 
-    # Алдымен нақты бағыттаушы сұрақты рубрика бойынша анықтаймыз
     if not text:
         fallback_q = "Қорытынды жазу үшін алдымен тәжірибеде температура мен ылғалдылық қалай өзгергенін бір сөйлеммен сипаттаңыз."
     elif not has_numbers:
@@ -264,8 +259,15 @@ def evaluate_stem_conclusion(
             "Өте жақсы дәлелденген қорытынды! Енді осы физикалық деректерге сүйеніп, микроклиматты тұрақтандыру үшін қандай нақты инженерлік шешім ұсынасыз?"
         )
 
-    # Егер Gemini API кілті бапталған болса — LLM арқылы 1 бағыттаушы сұрақ генерациялаймыз
-    api_key = os.getenv("GEMINI_API_KEY") or st.secrets.get("GEMINI_API_KEY", None) if hasattr(st, "secrets") else os.getenv("GEMINI_API_KEY")
+    api_key = None
+    try:
+        if "GEMINI_API_KEY" in st.secrets:
+            api_key = st.secrets["GEMINI_API_KEY"]
+    except Exception:
+        api_key = None
+    if not api_key:
+        api_key = os.getenv("GEMINI_API_KEY")
+
     ai_source = "Рубрикалық талдау модулі (Автономды)"
     question = fallback_q
 
@@ -443,9 +445,7 @@ with tab_student:
 
             if "ai_feedback" in st.session_state:
                 fb = st.session_state["ai_feedback"]
-                st.info(f"**ЖИ бағыттаушы сұрағы ({fb['ai_source']}):**
-
-{fb['question']}")
+                st.info("**ЖИ бағыттаушы сұрағы (" + fb["ai_source"] + "):**\n\n" + fb["question"])
                 c1, c2, c3 = st.columns(3)
                 c1.write(f"{'✅' if fb['has_comparison'] else '❌'} Салыстыру белгісі")
                 c2.write(f"{'✅' if fb['has_numbers'] else '❌'} Сандық дәлел (ΔT, ΔRH)")
@@ -509,14 +509,13 @@ with tab_teacher:
 
 with tab_ml:
     st.subheader("📊 ML-модель архитектурасы және тәуелсіз тестілеу нәтижелері")
-    st.write(
-        f"- **Оқыту деректер жиыны (`microclimate_train.csv`):** {len(train_df)} жазба (модельді оқытуға ғана қолданылды).
-"
-        f"- **Тәуелсіз тестілеу жиыны (`microclimate_test.csv`):** {len(test_df)} жазба (оқытуға қатыспаған жаңа деректер).
-"
-        f"- **Классификация моделі (`RandomForestClassifier`):** Тест дәлдігі = **{test_acc}%**.
-"
-        f"- **Регрессия моделі (`GradientBoostingRegressor`):** +10 мин температура болжамының орташа абсолюттік қатесі (MAE) = **{test_mae} °C**."
+    st.markdown(
+        f"""
+- **Оқыту деректер жиыны (`microclimate_train.csv`):** {len(train_df)} жазба (модельді оқытуға ғана қолданылды).
+- **Тәуелсіз тестілеу жиыны (`microclimate_test.csv`):** {len(test_df)} жазба (оқытуға қатыспаған жаңа деректер).
+- **Классификация моделі (`RandomForestClassifier`):** Тест дәлдігі = **{test_acc}%**.
+- **Регрессия моделі (`GradientBoostingRegressor`):** +10 мин температура болжамының орташа абсолюттік қатесі (MAE) = **{test_mae} °C**.
+        """
     )
     c_a, c_b = st.columns(2)
     with c_a:
