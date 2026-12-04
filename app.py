@@ -31,6 +31,49 @@ st.set_page_config(
 )
 
 
+def _get_clean_gemini_key():
+    """Алу және ASCII емес/артық символдардан тазартылған Gemini API кілтін қайтару."""
+    raw_key = None
+    try:
+        for k in ["GEMINI_API_KEY", "GOOGLE_API_KEY"]:
+            if k in st.secrets:
+                val = st.secrets[k]
+                if val is not None and str(val).strip():
+                    raw_key = str(val)
+                    break
+    except Exception:
+        raw_key = None
+
+    if not raw_key:
+        for k in ["GEMINI_API_KEY", "GOOGLE_API_KEY"]:
+            val = os.getenv(k)
+            if val and val.strip():
+                raw_key = val
+                break
+
+    if not raw_key:
+        return None
+
+    cleaned = raw_key.strip().strip('"').strip("'").encode("ascii", "ignore").decode("ascii").strip()
+    return cleaned if cleaned else None
+
+
+def _generate_with_gemini_fallback(api_key: str, prompt: str):
+    """Бірнеше Gemini моделін кезекпен тексеріп, нақты жауап немесе толық қате мәтінін қайтару."""
+    client = genai.Client(api_key=api_key)
+    models_to_try = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"]
+    errors = []
+    for model_name in models_to_try:
+        try:
+            resp = client.models.generate_content(model=model_name, contents=prompt)
+            if resp and resp.text:
+                return resp.text.strip(), model_name, None
+        except Exception as e:
+            err_detail = f"{model_name} -> {type(e).__name__}: {str(e)[:220]}"
+            errors.append(err_detail)
+    return None, None, " | ".join(errors)
+
+
 # ----------------------------
 # 1. Физикалық формулалар және синтетикалық деректер генераторы
 # ----------------------------
@@ -258,35 +301,25 @@ def evaluate_stem_conclusion(
             "Өте жақсы дәлелденген қорытынды! Енді осы физикалық деректерге сүйеніп, микроклиматты тұрақтандыру үшін қандай нақты инженерлік шешім ұсынасыз?"
         )
 
-    api_key = None
-    try:
-        if "GEMINI_API_KEY" in st.secrets:
-            api_key = st.secrets["GEMINI_API_KEY"]
-    except Exception:
-        api_key = None
-    if not api_key:
-        api_key = os.getenv("GEMINI_API_KEY")
-
+    api_key = _get_clean_gemini_key()
     ai_source = "Рубрикалық талдау модулі (Автономды)"
     question = fallback_q
 
     if GENAI_AVAILABLE and api_key and text:
-        try:
-            client = genai.Client(api_key=api_key)
-            prompt = (
-                "Сен физика және STEM пәнінің ЖИ-көмекшісісің. Дайын жауап БЕРМЕ. "
-                "Оқушының қорытындысын 3 критерий бойынша тексер: "
-                "1) салыстыру бар ма, 2) сандық дәлел (ΔT, ΔRH, шық нүктесі) бар ма, 3) тәжірибе шартымен байланыс бар ма. "
-                f"Деректер: ΔT={delta_t:+.1f}°C, ΔRH={delta_rh:+.1f}%, шық нүктесі={dew_point}°C, ML-режим={ml_regime}, шарт={vent_mode}. "
-                f"Оқушы қорытындысы: «{text}». "
-                "Жетіспейтін бір бөлікті толықтыруға көмектесетін ТЕК БІР қысқа бағыттаушы сұрақ жаз (қазақ тілінде, 1-2 сөйлем)."
-            )
-            resp = client.models.generate_content(model="gemini-2.5-flash", contents=prompt)
-            if resp and resp.text:
-                question = resp.text.strip()
-                ai_source = "Gemini AI + Рубрикалық бақылау"
-        except Exception:
-            pass
+        prompt = (
+            "Сен физика және STEM пәнінің ЖИ-көмекшісісің. Дайын жауап БЕРМЕ. "
+            "Оқушының қорытындысын 3 критерий бойынша тексер: "
+            "1) салыстыру бар ма, 2) сандық дәлел (ΔT, ΔRH, шық нүктесі) бар ма, 3) тәжірибе шартымен байланыс бар ма. "
+            f"Деректер: ΔT={delta_t:+.1f}°C, ΔRH={delta_rh:+.1f}%, шық нүктесі={dew_point}°C, ML-режим={ml_regime}, шарт={vent_mode}. "
+            f"Оқушы қорытындысы: «{text}». "
+            "Жетіспейтін бір бөлікті толықтыруға көмектесетін ТЕК БІР қысқа бағыттаушы сұрақ жаз (қазақ тілінде, 1-2 сөйлем)."
+        )
+        ai_text, used_model, err_msg = _generate_with_gemini_fallback(api_key, prompt)
+        if ai_text:
+            question = ai_text
+            ai_source = f"Gemini AI ({used_model}) + Рубрикалық бақылау"
+        elif err_msg:
+            ai_source = f"Автономды (Gemini қатесі: {err_msg})"
 
     return {
         "has_comparison": has_comparison,
@@ -359,36 +392,26 @@ def answer_student_topic_question(
             f"Сұрағыңды тағы сәл нақтырақ жазсаң, дәл сол жерін тарқатып айтып беремін."
         )
 
-    api_key = None
-    try:
-        if "GEMINI_API_KEY" in st.secrets:
-            api_key = st.secrets["GEMINI_API_KEY"]
-    except Exception:
-        api_key = None
-    if not api_key:
-        api_key = os.getenv("GEMINI_API_KEY")
-
+    api_key = _get_clean_gemini_key()
     source = "Gemini AI"
     answer = fallback_ans
 
     if GENAI_AVAILABLE and api_key:
-        try:
-            client = genai.Client(api_key=api_key)
-            prompt = (
-                "Сен оқушыға шынайы көмектесетін мейірімді ЖИ-көмекшісің. Құрғақ шаблонмен сөйлеме, "
-                "адамша, жылы әрі өте түсінікті ҚАЗАҚ ТІЛІНДЕ жауап бер (оқушы қазақша, орысша немесе аралас жазса да түсін). "
-                "Егер оқушы 'түсінбей қойдым' немесе 'непонятно' десе, алдымен қарапайым тілмен не болып жатқанын түсіндір "
-                "және қай жерін нақтылап түсіндіру керегін сұра.\n"
-                f"Зерттеу деректері: ΔT={delta_t:+.1f}°C, ΔRH={delta_rh:+.1f}%, шық нүктесі={dew_point}°C, "
-                f"ML-режим={ml_regime}, +10 мин болжам={pred_next_t}°C, шарт={vent_mode}.\n"
-                f"Оқушы жазғаны: «{q}»"
-            )
-            resp = client.models.generate_content(model="gemini-2.5-flash", contents=prompt)
-            if resp and resp.text:
-                answer = resp.text.strip()
-                source = "Gemini AI"
-        except Exception as e:
-            source = f"Автономды көмекші (Gemini қатесі: {type(e).__name__})"
+        prompt = (
+            "Сен оқушыға шынайы көмектесетін мейірімді ЖИ-көмекшісің. Құрғақ шаблонмен сөйлеме, "
+            "адамша, жылы әрі өте түсінікті ҚАЗАҚ ТІЛІНДЕ жауап бер (оқушы қазақша, орысша немесе аралас жазса да түсін). "
+            "Егер оқушы 'түсінбей қойдым' немесе 'непонятно' десе, алдымен қарапайым тілмен не болып жатқанын түсіндір "
+            "және қай жерін нақтылап түсіндіру керегін сұра.\n"
+            f"Зерттеу деректері: ΔT={delta_t:+.1f}°C, ΔRH={delta_rh:+.1f}%, шық нүктесі={dew_point}°C, "
+            f"ML-режим={ml_regime}, +10 мин болжам={pred_next_t}°C, шарт={vent_mode}.\n"
+            f"Оқушы жазғаны: «{q}»"
+        )
+        ai_text, used_model, err_msg = _generate_with_gemini_fallback(api_key, prompt)
+        if ai_text:
+            answer = ai_text
+            source = f"Gemini AI ({used_model})"
+        elif err_msg:
+            source = f"Автономды көмекші (Gemini қатесі: {err_msg})"
     else:
         source = "Автономды көмекші (GEMINI_API_KEY табылмады)"
 
@@ -411,6 +434,13 @@ with st.sidebar:
     db_status = "Firebase Cloud Firestore" if get_firestore_client() is not None else "Резервтік бұлттық SQLite ДҚ"
     st.success(f"Дерекқор: **{db_status}**")
     st.info(f"ML-модель дәлдігі (Test, n={len(test_df)}): **{test_acc}%** | MAE: **{test_mae} °C**")
+    clean_k = _get_clean_gemini_key()
+    gemini_ok = clean_k is not None and GENAI_AVAILABLE
+    if gemini_ok:
+        prefix = clean_k[:6] + "..." if len(clean_k) >= 6 else "***"
+        st.success(f"Gemini AI: **Қосулы** (`{prefix}`)")
+    else:
+        st.warning("Gemini AI: **Автономды режим (кілт табылмады)**")
     st.markdown("---")
     st.markdown("**STEM-құзыреттіліктер маршруты:**")
     st.markdown("- **S (Science):** Болжам құру және айнымалыларды бақылау")
